@@ -44,7 +44,11 @@ jobs:
             'EPG.PW Lite':'https://epg.pw/xmltv/epg_lite.xml.gz'}
           def region(s):
               s=s.lower()
-              m=re.search(r'\[(uk|us|usa|ie|de|fr|ca|au)\]|^(uk|us|usa|ie|de|fr|ca|au)\s*┃|[._-](uk|us|usa|ie|de|fr|ca|au)\d*(datetime.timezone.utc)
+              m=re.search(r'\[(uk|us|usa|ie|de|fr|ca|au)\]|^(uk|us|usa|ie|de|fr|ca|au)\s*┃|[._-](uk|us|usa|ie|de|fr|ca|au)\d*$',s)
+              if not m: return None
+              v=next(x for x in m.groups() if x)
+              return 'us' if v=='usa' else v
+          now=datetime.datetime.now(datetime.timezone.utc)
           sports={i for i,n in rows.items() if any(re.search(r'sport|espn|dazn|bein|football',v,re.I) for v in n)}
           def test(item):
               label,url=item
@@ -82,50 +86,6 @@ jobs:
                   return dict(source=label,guide_channels=len(ids),programmes=programmes,exact_id_matches=len(set(rows)&ids),exact_with_next_24h=len(exact),exact_on_now=len(set(rows)&current),unique_normalised_name_matches_with_next_24h=len(named),unverified_name_candidates=len(review),combined_potential=len(exact|named),sports_exact=len(exact&sports),sports_potential=len((exact|named)&sports))
               except Exception as e:
                   return dict(source=label,error=type(e).__name__,detail=str(e)[:160])
-          print('Playlist entries:',count,'Unique nonempty IDs:',len(rows),'Sports IDs:',len(sports))
-          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-              results=list(pool.map(test,guides.items()))
-          print(json.dumps(sorted(results,key=lambda r:r.get('combined_potential',-1),reverse=True),indent=2))
-          if all('error' in r for r in results): raise SystemExit('All sources failed')
-          PY
-,s)
-              if not m: return None
-              v=next(x for x in m.groups() if x)
-              return 'us' if v=='usa' else v
-          now=datetime.datetime.now(datetime.timezone.utc)
-          sports={i for i,n in rows.items() if any(re.search(r'sport|espn|dazn|bein|football',v,re.I) for v in n)}
-          def test(item):
-              label,url=item
-              try:
-                  names=collections.defaultdict(set); ids=set(); current=set(); future=set(); programmes=0
-                  with fetch(url) as f:
-                      events=ET.iterparse(f,events=('start','end'))
-                      _,root=next(events)
-                      for event,e in events:
-                          if event!='end': continue
-                          if e.tag=='channel':
-                              i=e.get('id',''); ids.add(i)
-                              for d in e.findall('display-name'):
-                                  if d.text: names[norm(d.text)].add(i)
-                              root.clear()
-                          elif e.tag=='programme':
-                              programmes+=1
-                              i=e.get('channel','')
-                              try:
-                                  start=datetime.datetime.strptime(e.get('start','')[:20],'%Y%m%d%H%M%S %z')
-                                  stop=datetime.datetime.strptime(e.get('stop','')[:20],'%Y%m%d%H%M%S %z')
-                                  if start<=now<stop: current.add(i)
-                                  if stop>now and start<now+datetime.timedelta(days=1): future.add(i)
-                              except ValueError: pass
-                              root.clear()
-                  exact=set(rows)&future
-                  named=set()
-                  for i,ns in rows.items():
-                      candidates=set().union(*(names.get(norm(n),set()) for n in ns))
-                      if len(candidates)==1 and candidates & future: named.add(i)
-                  return dict(source=label,guide_channels=len(ids),programmes=programmes,exact_id_matches=len(set(rows)&ids),exact_with_next_24h=len(exact),exact_on_now=len(set(rows)&current),unique_normalised_name_matches_with_next_24h=len(named),combined_potential=len(exact|named),sports_exact=len(exact&sports),sports_potential=len((exact|named)&sports))
-              except Exception as e:
-                  return dict(source=label,error=type(e).__name__)
           print('Playlist entries:',count,'Unique nonempty IDs:',len(rows),'Sports IDs:',len(sports))
           with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
               results=list(pool.map(test,guides.items()))
