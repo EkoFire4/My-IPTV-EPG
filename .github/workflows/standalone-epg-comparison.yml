@@ -1,0 +1,78 @@
+name: Compare plug-and-play EPGs
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Compare public guides against original playlist
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import urllib.request, gzip, re, xml.etree.ElementTree as ET, io, datetime, json, collections, concurrent.futures
+          def fetch(url):
+              with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=90) as r:
+                  b=r.read(150_000_001)
+              if len(b)>150_000_000: raise ValueError('download limit')
+              return gzip.GzipFile(fileobj=io.BytesIO(b)) if b.startswith(b'\x1f\x8b') else io.BytesIO(b)
+          def norm(s):
+              return re.sub(r'[^a-z0-9]','',s.lower())
+          rows={}
+          count=0
+          with fetch('https://raw.githubusercontent.com/EkoFire4/Stalker2M3U-1/refs/heads/1/Mac_playlist.m3u') as f:
+              for raw in f:
+                  line=raw.decode('utf-8','replace')
+                  if not line.startswith('#EXTINF:'): continue
+                  count+=1
+                  a=dict(re.findall(r'([\w-]+)="([^"]*)"',line))
+                  id=a.get('tvg-id','').strip()
+                  if id: rows.setdefault(id,set()).add(a.get('tvg-name',''))
+          guides={
+            'EPGTalk Combined':'https://epgtalk.com/guide.xml.gz',
+            'EPGTalk Sports':'https://epgtalk.com/Sports_guide.xml.gz',
+            'Open-EPG UK':'https://www.open-epg.com/files/unitedkingdom.xml.gz',
+            'EPGShare01 All':'https://epgshare01.online/epgshare01/epg_ripper_ALL_SOURCES1.xml.gz',
+            'EPG.PW Lite':'https://epg.pw/xmltv/epg_lite.xml.gz'}
+          now=datetime.datetime.now(datetime.timezone.utc)
+          sports={i for i,n in rows.items() if any(re.search(r'sport|espn|dazn|bein|football',v,re.I) for v in n)}
+          def test(item):
+              label,url=item
+              try:
+                  names=collections.defaultdict(set); ids=set(); current=set(); future=set(); programmes=0
+                  with fetch(url) as f:
+                      events=ET.iterparse(f,events=('start','end'))
+                      _,root=next(events)
+                      for event,e in events:
+                          if event!='end': continue
+                          if e.tag=='channel':
+                              i=e.get('id',''); ids.add(i)
+                              for d in e.findall('display-name'):
+                                  if d.text: names[norm(d.text)].add(i)
+                              root.clear()
+                          elif e.tag=='programme':
+                              programmes+=1
+                              i=e.get('channel','')
+                              try:
+                                  start=datetime.datetime.strptime(e.get('start','')[:20],'%Y%m%d%H%M%S %z')
+                                  stop=datetime.datetime.strptime(e.get('stop','')[:20],'%Y%m%d%H%M%S %z')
+                                  if start<=now<stop: current.add(i)
+                                  if stop>now and start<now+datetime.timedelta(days=1): future.add(i)
+                              except ValueError: pass
+                              root.clear()
+                  exact=set(rows)&future
+                  named=set()
+                  for i,ns in rows.items():
+                      candidates=set().union(*(names.get(norm(n),set()) for n in ns))
+                      if len(candidates)==1 and candidates & future: named.add(i)
+                  return dict(source=label,guide_channels=len(ids),programmes=programmes,exact_id_matches=len(set(rows)&ids),exact_with_next_24h=len(exact),exact_on_now=len(set(rows)&current),unique_normalised_name_matches_with_next_24h=len(named),combined_potential=len(exact|named),sports_exact=len(exact&sports),sports_potential=len((exact|named)&sports))
+              except Exception as e:
+                  return dict(source=label,error=type(e).__name__)
+          print('Playlist entries:',count,'Unique nonempty IDs:',len(rows),'Sports IDs:',len(sports))
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+              results=list(pool.map(test,guides.items()))
+          print(json.dumps(sorted(results,key=lambda r:r.get('combined_potential',-1),reverse=True),indent=2))
+          if all('error' in r for r in results): raise SystemExit('All sources failed')
+          PY
