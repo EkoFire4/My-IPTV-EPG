@@ -1,0 +1,73 @@
+name: Publish validated EPG V25
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/publish-epg-v25.yml'
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-epg-v25
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify successful candidate run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/47210222613 --jq .conclusion)" = success
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/47210222613 --jq .head_sha)" = 2a96d53a6f6ed20fb3b0527ff2c4eabc18d52f58
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47210222613
+          github-token: ${{ github.token }}
+          name: epg-v25-mappings
+          path: candidate
+      - name: Revalidate candidate
+        run: |
+          git fetch --depth=1 origin experimental-epg-v17
+          git show FETCH_HEAD:guide/epg.xml.gz > baseline.xml.gz
+          python3 - <<'PY'
+          import gzip,xml.etree.ElementTree as ET,datetime
+          def read(path):
+              with gzip.open(path,'rb') as f: return ET.parse(f).getroot()
+          old=read('baseline.xml.gz')
+          new=read('candidate/experimental-epg-v25.xml.gz')
+          ids=[c.get('id') for c in new.findall('channel')]
+          assert new.tag=='tv' and len(ids)==len(set(ids))==604
+          assert {c.get('id') for c in old.findall('channel')}<=set(ids)
+          seen=set()
+          for p in new.findall('programme'):
+              a=datetime.datetime.strptime(p.get('start')[:20],'%Y%m%d%H%M%S %z')
+              b=datetime.datetime.strptime(p.get('stop')[:20],'%Y%m%d%H%M%S %z')
+              key=(p.get('channel'),a,b,p.findtext('title',''))
+              assert key not in seen and b>a and key[0] in ids and key[3].strip()
+              seen.add(key)
+          assert len(seen)==19033
+          print('Validated candidate:',len(ids),len(seen))
+          PY
+      - name: Publish isolated V25 snapshot
+        run: |
+          mkdir -p /tmp/epg-v25
+          cp candidate/experimental-epg-v25.xml.gz /tmp/epg-v25/epg.xml.gz
+          cp candidate/epg-v25-sports-events.json candidate/epg-v25-competition-map.json /tmp/epg-v25/
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git ls-remote --exit-code --heads origin experimental-epg-v25 >/dev/null; then
+            git fetch origin experimental-epg-v25
+            git checkout -B experimental-epg-v25 FETCH_HEAD
+          else
+            git checkout --orphan experimental-epg-v25
+            git rm -rf .
+          fi
+          mkdir -p guide
+          cp /tmp/epg-v25/* guide/
+          git add guide/
+          if ! git diff --cached --quiet; then
+            git commit -m 'Publish validated V25 snapshot'
+            git push origin HEAD:experimental-epg-v25
+          fi
