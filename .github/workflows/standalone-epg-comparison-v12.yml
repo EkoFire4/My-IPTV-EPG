@@ -1,0 +1,264 @@
+name: Compare EPGs V12
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/standalone-epg-comparison-v12.yml'
+permissions:
+  contents: read
+concurrency:
+  group: experimental-epg-v12
+  cancel-in-progress: false
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare public guides against original playlist
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import urllib.request, gzip, re, xml.etree.ElementTree as ET, io, datetime, json, collections, concurrent.futures
+          def fetch(url):
+              with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=90) as r:
+                  b=r.read(150_000_001)
+              if len(b)>150_000_000: raise ValueError('download limit')
+              return gzip.GzipFile(fileobj=io.BytesIO(b)) if b.startswith(b'\x1f\x8b') else io.BytesIO(b)
+          def norm(s):
+              s=s.lower().split('┃')[-1]
+              s=re.sub(r'\((?:uk|us|usa|ie|de|fr|ca|au|nl|it|es|pt|pl|gr|tr|ro|be|at|ch|se|no|dk|fi|nz|br|mx|ar|ae|sa|za)\)',' ',s)
+              s=re.sub(r'\b(?:50\s*fps|60\s*fps|h265|h264|1080i|2160p)\b',' ',s)
+              s=re.sub(r'\b(?:raw|fhd|uhd|hd|sd|hevc|4k|1080p|720p|\d+fps)\b',' ',s)
+              s=re.sub(r'\[(?:uk|us|usa|ie|de|fr|ca|au|nl|it|es|pt|pl|gr|tr|ro|be|at|ch|se|no|dk|fi|nz|br|mx|ar|ae|sa|za)\]',' ',s)
+              s=re.sub(r'\b(?:sky\s*sp|sky\s*sports?)\b','sky sports',s)
+              s=re.sub(r'\b(?:tnt\s*sp|tnt\s*sports?)\b','tnt sports',s)
+              s=re.sub(r'\b(?:be\s*in\s*sports?)\b','bein sports',s)
+              s=re.sub(r'\b(?:main\s*event)\b','main event',s)
+              s=re.sub(r'\b(?:da\s*zn)\b','dazn',s)
+              s=re.sub(r'\b(?:espn\s*([1-9]))\b',r'espn \1',s)
+              s=re.sub(r'\b(?:be\s*in\s*sp)\b','bein sports',s)
+              # Conservative spelling aliases; retain channel numbers, +1 and regional identities.
+              s=re.sub(r'\bsky\s+sp\.?\s+(?=main event|premier league|football|cricket|golf|f1|tennis|news|mix|arena|action)','sky sports ',s)
+              s=re.sub(r'\b(?:formula\s*1|formula\s*one)\b','f1',s)
+              s=re.sub(r'\btnt\s*sports?\s*([1-9])\b',r'tnt sports \1',s)
+              s=re.sub(r'\b(?:beinsport|bein\s*sport)\b','bein sports',s)
+              s=re.sub(r'\b(?:high definition|full hd|ultra hd)\b',' ',s)
+              return re.sub(r'[^a-z0-9+]','',s)
+          rows={}
+          count=0
+          with fetch('https://raw.githubusercontent.com/EkoFire4/Stalker2M3U-1/refs/heads/1/Mac_playlist.m3u') as f:
+              for raw in f:
+                  line=raw.decode('utf-8','replace')
+                  if not line.startswith('#EXTINF:'): continue
+                  count+=1
+                  a=dict(re.findall(r'([\w-]+)="([^"]*)"',line))
+                  id=a.get('tvg-id','').strip()
+                  if id: rows.setdefault(id,set()).add(a.get('tvg-name',''))
+          guides={
+            'EPGTalk Combined':'https://epgtalk.com/guide.xml.gz',
+            'EPGTalk Sports':'https://epgtalk.com/Sports_guide.xml.gz',
+            'Open-EPG UK':'https://www.open-epg.com/files/unitedkingdom.xml.gz',
+            'EPGShare01 UK':'https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz',
+            'EPGShare01 US':'https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz',
+            'EPGShare01 US Sports':'https://epgshare01.online/epgshare01/epg_ripper_US_SPORTS1.xml.gz',
+            'EPGShare01 Germany':'https://epgshare01.online/epgshare01/epg_ripper_DE1.xml.gz',
+            'EPG.PW Lite':'https://epg.pw/xmltv/epg_lite.xml.gz'}
+          extra_regions={"FR":"fr","IT":"it","ES":"es","NL":"nl","PL":"pl","CA":"ca","AU":"au","PT":"pt","IE":"ie"}
+          for code in extra_regions:
+              guides['EPGShare01 '+code]='https://epgshare01.online/epgshare01/epg_ripper_'+code+'1.xml.gz'
+          extra_regions.update({'SE':'se','NO':'no','DK':'dk','FI':'fi','BE':'be','AT':'at','CH':'ch','TR':'tr','GR':'gr','RO':'ro','NZ':'nz','BR':'br','MX':'mx','ZA':'za'})
+          for code in extra_regions:
+              guides['EPGShare01 '+code]='https://epgshare01.online/epgshare01/epg_ripper_'+code+'1.xml.gz'
+          guides['EPGShare01 CA']='https://epgshare01.online/epgshare01/epg_ripper_CA2.xml.gz'
+          guides['EPGShare01 BE']='https://epgshare01.online/epgshare01/epg_ripper_BE2.xml.gz'
+          def region(s):
+              s=s.lower().replace('(', '[').replace(')', ']')
+              m=re.search(r'\[(uk|us|usa|ie|de|fr|ca|au|nl|it|es|pt|pl|gr|tr|ro|be|at|ch|se|no|dk|fi|nz|br|mx|ar|ae|sa|za)\]|^(uk|us|usa|ie|de|fr|ca|au|nl|it|es|pt|pl|gr|tr|ro|be|at|ch|se|no|dk|fi|nz|br|mx|ar|ae|sa|za)\s*┃|[._-](uk|us|usa|ie|de|fr|ca|au|nl|it|es|pt|pl|gr|tr|ro|be|at|ch|se|no|dk|fi|nz|br|mx|ar|ae|sa|za)\d*$',s)
+              if not m: return None
+              v=next(x for x in m.groups() if x)
+              return 'us' if v=='usa' else v
+          now=datetime.datetime.now(datetime.timezone.utc)
+          sports={i for i,n in rows.items() if any(re.search(r'sport|espn|dazn|bein|football',v,re.I) for v in n)}
+          def test(item):
+              label,url=item
+              try:
+                  names=collections.defaultdict(set); ids=set(); current=set(); future=set(); programmes=0; schedules=collections.defaultdict(set)
+                  with fetch(url) as f:
+                      events=ET.iterparse(f,events=('start','end'))
+                      _,root=next(events)
+                      for event,e in events:
+                          if event!='end': continue
+                          if e.tag=='channel':
+                              i=e.get('id',''); ids.add(i)
+                              for d in e.findall('display-name'):
+                                  if d.text: names[norm(d.text)].add(i)
+                              if i:
+                                  alias=re.sub(r'[._-](?:uk|us|usa|ie|de|fr|ca|au|nl|it|es|pt|pl|gr|tr|ro|be|at|ch|se|no|dk|fi|nz|br|mx|ar|ae|sa|za)\d*$','',i,flags=re.I)
+                                  names[norm(alias)].add(i)
+                              root.clear()
+                          elif e.tag=='programme':
+                              programmes+=1
+                              i=e.get('channel','')
+                              try:
+                                  start=datetime.datetime.strptime(e.get('start','')[:20],'%Y%m%d%H%M%S %z')
+                                  stop=datetime.datetime.strptime(e.get('stop','')[:20],'%Y%m%d%H%M%S %z')
+                                  if start<=now<stop: current.add(i)
+                                  if stop>now and start<now+datetime.timedelta(days=1):
+                                      future.add(i)
+                                      title=e.findtext('title','')
+                                      if title: schedules[i].add((start.astimezone(datetime.timezone.utc).isoformat(),stop.astimezone(datetime.timezone.utc).isoformat(),norm(title)))
+                              except ValueError: pass
+                              root.clear()
+                  exact=set(rows)&future
+                  named=set(); review=set(); mapping={}
+                  for i,ns in rows.items():
+                      candidates=set().union(*(names.get(norm(n),set()) for n in ns))
+                      regions={region(n) for n in ns}-{None}
+                      # Infer explicit country prefixes only, never infer from a network brand.
+                      if not regions:
+                          for n in ns:
+                              m=re.match(r'^\s*(UK|US|USA|IE|DE|FR|CA|AU|NL|IT|ES|PT|PL|GR|TR|RO|BE|AT|CH|SE|NO|DK|FI|NZ|BR|MX|AR|AE|SA|ZA)\s*(?:[:|]|\s+-\s+)',n,re.I)
+                              if m:
+                                  code=m.group(1).lower()
+                                  regions.add('us' if code=='usa' else code)
+                                  alias=n[m.end():]
+                                  candidates.update(names.get(norm(alias),set()))
+                      guide_region={'Open-EPG UK':'uk','EPGShare01 UK':'uk','EPGShare01 US':'us','EPGShare01 US Sports':'us','EPGShare01 Germany':'de'}.get(label) or extra_regions.get(label.removeprefix('EPGShare01 '))
+                      compatible={j for j in candidates & future if len(regions)==1 and (region(j) or guide_region) in regions}
+                      if len(compatible)==1:
+                          named.add(i); mapping[i]=next(iter(compatible))
+                      elif candidates & future: review.add(i)
+                  return dict(schedule={i:sorted(schedules[j]) for i,j in mapping.items()},mapping=mapping,source=label,guide_channels=len(ids),programmes=programmes,exact_id_matches=len(set(rows)&ids),exact_with_next_24h=len(exact),exact_on_now=len(set(rows)&current),unique_normalised_name_matches_with_next_24h=len(named),unverified_name_candidates=len(review),combined_potential=len(exact|named),sports_exact=len(exact&sports),sports_potential=len((exact|named)&sports))
+              except Exception as e:
+                  return dict(source=label,error=type(e).__name__,detail=str(e)[:160])
+          print('Playlist entries:',count,'Unique nonempty IDs:',len(rows),'Sports IDs:',len(sports))
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+              results=list(pool.map(test,guides.items()))
+          combined=set(); comparisons=collections.defaultdict(list)
+          for result in results:
+              mapping=result.pop('mapping',{})
+              schedule=result.pop('schedule',{})
+              for i,j in mapping.items(): comparisons[i].append((result['source'],j,set(map(tuple,schedule[i]))))
+              combined.update(mapping)
+              with open('epg-v12-mappings.jsonl','a') as out:
+                  for i,j in sorted(mapping.items()):
+                      out.write(json.dumps(dict(source=result['source'],playlist_id=i,playlist_names=sorted(rows[i]),guide_id=j))+'\n')
+          print(json.dumps(sorted(results,key=lambda r:r.get('combined_potential',-1),reverse=True),indent=2))
+          print('Combined distinct region-compatible name matches:',len(combined),'of',len(rows))
+          print('Combined sports name matches:',len(combined & sports))
+          unmatched=collections.Counter()
+          for i in set(rows)-combined:
+              for n in rows[i]:
+                  network=next((k for k in ('dazn','espn','bein','sky','tnt') if k in n.lower()),'other')
+                  unmatched[(region(n) or 'unknown',network)]+=1
+          with open('epg-v12-unmatched.json','w') as out:
+              json.dump([dict(region=r,network=n,count=v) for (r,n),v in unmatched.most_common()],out,indent=2)
+          previous_v4=set(["1312802","1312803","1312818","1312829","1174213","1174214","1174215","1174216","1174217","1174218","1174219","1174220","1174221","1174226","1174227","1174228","1174229","1174231","1174232","1174233","1174234","1174236","1174237","1174238","1174239","1198276","1311894","1311895","1311896","1311897","1311899","1311900","1311901","1311902","1311997","1312000","1312001","1312003","1312004","1312026","1312031","1312034","1312035","1312037","1312039","1312042","1312043","1312046","1312047","1312175","1312178","1312179","1312182","1312186","1312729","1312730","1312814","1312815","1312824","1312835","394549","394551","394555","394559","894977","894978","894979","894980","894981","858514","858520","858521","858523","858524","858531","858533","858537","858539","858546","858550","858552","858554","858574","858575","858581","858582","858583","858584","858585","858641","858645","858646","858652","858653","858658","858661","858670","858696","858697","988078","1025146","1118","1122","1126","1127","1149304","1149306","1149307","1149308","1149309","1149310","1149311","1149312","1149313","1149315","1149317","1149318","1149319","1149320","1149321","1149322","1149323","1149324","1149420","1149422","1149423","1149429","1149430","1149431","1149432","1149433","1149434","1149435","1149436","1149437","1149438","1149439","1149440","1149441","1149442","1149443","1149444","1149454","1149456","1149457","1149458","1149459","1149460","1149461","1149462","1149463","1149464","1149465","1149466","1149467","1149468","1149469","1149470","1149473","1149474","1149499","1149500","1149501","1149503","15419","15420","15423","760836","760837","760838","760839","760840","760841","760842","760843","760845","760942","760943","760944","760945","760946","760947","760948","760949","760950","760951","760952","760954","760955","760956","760957","760958","760959","760960","760961","760962","760963","760965","760966","760969","761090","893918"])
+          # Reconstruct V5 reference from the same run, excluding newly added feeds.
+          old_sources={'EPGTalk Combined','EPGTalk Sports','Open-EPG UK','EPGShare01 UK','EPGShare01 US','EPGShare01 US Sports','EPGShare01 Germany','EPG.PW Lite','EPGShare01 FR','EPGShare01 IT','EPGShare01 ES','EPGShare01 NL','EPGShare01 PL','EPGShare01 AU','EPGShare01 PT','EPGShare01 IE'}
+          baseline={i for i,cs in comparisons.items() if any(s in old_sources for s,j,p in cs)}
+          regression=dict(retained=sorted(baseline & combined),lost=sorted(baseline-combined),gained=sorted(combined-baseline))
+          print('V5 same-run reference count:',len(baseline),'historical reference: 406')
+          print('V4 fixed baseline retained:',len(previous_v4 & combined))
+          identity_review={i:[dict(source=s,guide_id=j) for s,j,p in cs] for i,cs in comparisons.items() if len({j for s,j,p in cs})>1}
+          with open('epg-v12-identity-review.json','w') as out: json.dump(identity_review,out,indent=2)
+          print('Baseline regression counts:',{k:len(v) for k,v in regression.items()})
+          with open('epg-v12-regression.json','w') as out: json.dump(regression,out,indent=2)
+          conflicts=[]; agreements=[]
+          for i, candidates in comparisons.items():
+              if len(candidates)<2: continue
+              for a in range(len(candidates)):
+                  for b in range(a+1,len(candidates)):
+                      sa,ja,pa=candidates[a]; sb,jb,pb=candidates[b]
+                      score=len(pa & pb)/max(1,min(len(pa),len(pb)))
+                      record=dict(playlist_id=i,sources=[sa,sb],guide_ids=[ja,jb],exact_schedule_overlap=score)
+                      (agreements if score>=0.5 else conflicts).append(record)
+          with open('epg-v12-schedule-review.json','w') as out:
+              json.dump(dict(agreements=agreements,conflicts=conflicts),out,indent=2)
+          print('Cross-provider schedule agreements:',len(agreements),'review pairs:',len(conflicts))
+          # Generate only unambiguous mappings; competing schedules require review.
+          selected={i:(cs[0][0],cs[0][1]) for i,cs in comparisons.items() if len(cs)==1}
+          # Admit competing providers only when every pair has strong schedule agreement.
+          promoted=[]
+          for i,cs in comparisons.items():
+              if len(cs)<2: continue
+              if any(len(p)<4 for s,j,p in cs): continue
+              if all(len(a[2]&b[2])/max(len(a[2]),len(b[2]))>=0.8 for k,a in enumerate(cs) for b in cs[k+1:]):
+                  best=max(cs,key=lambda x:len(x[2]))
+                  selected[i]=(best[0],best[1])
+                  promoted.append(i)
+          print('Consensus promotions:',len(promoted))
+          with open('epg-v12-consensus.json','w') as out: json.dump(sorted(promoted),out)
+          by_source=collections.defaultdict(lambda:collections.defaultdict(list))
+          for i,(source,j) in selected.items(): by_source[source][j].append(i)
+          tv=ET.Element('tv',{'generator-info-name':'Experimental EPG V12'})
+          for i in sorted(selected):
+              ch=ET.SubElement(tv,'channel',id=i)
+              ET.SubElement(ch,'display-name').text=sorted(rows[i])[0]
+          emitted=set(); covered=set()
+          for source,lookup in by_source.items():
+              try:
+                  with fetch(guides[source]) as stream:
+                      events=ET.iterparse(stream,events=('start','end'))
+                      _,root=next(events)
+                      for event,e in events:
+                          if event!='end': continue
+                          if e.tag=='programme':
+                              for i in lookup.get(e.get('channel'),[]):
+                                  try:
+                                      start=datetime.datetime.strptime(e.get('start','')[:20],'%Y%m%d%H%M%S %z')
+                                      stop=datetime.datetime.strptime(e.get('stop','')[:20],'%Y%m%d%H%M%S %z')
+                                  except ValueError: continue
+                                  if not (stop>now and start<now+datetime.timedelta(days=2) and stop>start): continue
+                                  key=(i,start,stop,e.findtext('title',''))
+                                  if key in emitted: continue
+                                  emitted.add(key); covered.add(i)
+                                  copy=ET.fromstring(ET.tostring(e))
+                                  copy.set('channel',i); tv.append(copy)
+                              root.clear()
+                          elif e.tag=='channel': root.clear()
+              except Exception as e: print('Generation source failed:',source,type(e).__name__)
+          for ch in list(tv.findall('channel')):
+              if ch.get('id') not in covered: tv.remove(ch)
+          with gzip.open('experimental-epg-v12.xml.gz','wb') as out:
+              ET.ElementTree(tv).write(out,encoding='utf-8',xml_declaration=True)
+          print('XMLTV generated channels:',len(covered),'programmes:',len(emitted),'excluded competing IDs:',len(combined-set(selected)))
+          if not covered: raise SystemExit('No experimental programmes generated')
+          if all('error' in r for r in results): raise SystemExit('All sources failed')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: epg-v12-mappings
+          path: |
+            epg-v12-consensus.json
+            epg-v12-mappings.jsonl
+            epg-v12-schedule-review.json
+            epg-v12-regression.json
+            epg-v12-identity-review.json
+            epg-v12-unmatched.json
+            experimental-epg-v12.xml.gz
+
+      - name: Validate experimental XMLTV
+        run: |
+          python3 - <<'PY'
+          import gzip, xml.etree.ElementTree as ET, datetime
+          with gzip.open('experimental-epg-v12.xml.gz','rb') as f:
+              root=ET.parse(f).getroot()
+          assert root.tag=='tv'
+          ids=[c.get('id') for c in root.findall('channel')]
+          assert len(ids)==len(set(ids)) and all(ids)
+          assert len(ids)>=480, 'Coverage below experimental publication floor'
+          programmes=root.findall('programme')
+          assert len(programmes)>=10000
+          covered=set()
+          now=datetime.datetime.now(datetime.timezone.utc)
+          for p in programmes:
+              assert p.get('channel') in ids and p.findtext('title','').strip()
+              start=datetime.datetime.strptime(p.get('start')[:20],'%Y%m%d%H%M%S %z')
+              stop=datetime.datetime.strptime(p.get('stop')[:20],'%Y%m%d%H%M%S %z')
+              assert stop>start
+              if stop>now: covered.add(p.get('channel'))
+          assert covered==set(ids)
+          print('Publication validation passed:',len(ids),len(programmes))
+          PY
