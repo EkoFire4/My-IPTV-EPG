@@ -82,7 +82,10 @@ jobs:
                               for d in e.findall('display-name'):
                                   if d.text: names[norm(d.text)].add(i)
                               if i:
-                                  alias=re.sub(r'[._-](?:uk|us|usa|ie|de|fr|ca|au|nl|it|es|pt|pl|gr|tr|ro|be|at|ch|se|no|dk|fi|nz|br|mx|ar|ae|sa|za)\d*
+                                  alias=re.sub(r'[._-](?:uk|us|usa|ie|de|fr|ca|au|nl|it|es|pt|pl|gr|tr|ro|be|at|ch|se|no|dk|fi|nz|br|mx|ar|ae|sa|za)\d*$','',i,flags=re.I)
+                                  names[norm(alias)].add(i)
+                              root.clear()
+                          elif e.tag=='programme':
                               programmes+=1
                               i=e.get('channel','')
                               try:
@@ -164,80 +167,3 @@ jobs:
             epg-v7-regression.json
             epg-v7-identity-review.json
             epg-v7-unmatched.json
-,'',i,flags=re.I)
-                                  names[norm(alias)].add(i)
-                              root.clear()
-                          elif e.tag=='programme':
-                              programmes+=1
-                              i=e.get('channel','')
-                              try:
-                                  start=datetime.datetime.strptime(e.get('start','')[:20],'%Y%m%d%H%M%S %z')
-                                  stop=datetime.datetime.strptime(e.get('stop','')[:20],'%Y%m%d%H%M%S %z')
-                                  if start<=now<stop: current.add(i)
-                                  if stop>now and start<now+datetime.timedelta(days=1):
-                                      future.add(i)
-                                      title=e.findtext('title','')
-                                      if title: schedules[i].add((start.isoformat(),stop.isoformat(),norm(title)))
-                              except ValueError: pass
-                              root.clear()
-                  exact=set(rows)&future
-                  named=set(); review=set(); mapping={}
-                  for i,ns in rows.items():
-                      candidates=set().union(*(names.get(norm(n),set()) for n in ns))
-                      regions={region(n) for n in ns}-{None}
-                      guide_region={'Open-EPG UK':'uk','EPGShare01 UK':'uk','EPGShare01 US':'us','EPGShare01 US Sports':'us','EPGShare01 Germany':'de'}.get(label) or extra_regions.get(label.removeprefix('EPGShare01 '))
-                      compatible={j for j in candidates & future if len(regions)==1 and (region(j) or guide_region) in regions}
-                      if len(compatible)==1:
-                          named.add(i); mapping[i]=next(iter(compatible))
-                      elif candidates & future: review.add(i)
-                  return dict(schedule={i:sorted(schedules[j]) for i,j in mapping.items()},mapping=mapping,source=label,guide_channels=len(ids),programmes=programmes,exact_id_matches=len(set(rows)&ids),exact_with_next_24h=len(exact),exact_on_now=len(set(rows)&current),unique_normalised_name_matches_with_next_24h=len(named),unverified_name_candidates=len(review),combined_potential=len(exact|named),sports_exact=len(exact&sports),sports_potential=len((exact|named)&sports))
-              except Exception as e:
-                  return dict(source=label,error=type(e).__name__,detail=str(e)[:160])
-          print('Playlist entries:',count,'Unique nonempty IDs:',len(rows),'Sports IDs:',len(sports))
-          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-              results=list(pool.map(test,guides.items()))
-          combined=set(); comparisons=collections.defaultdict(list)
-          for result in results:
-              mapping=result.pop('mapping',{})
-              schedule=result.pop('schedule',{})
-              for i,j in mapping.items(): comparisons[i].append((result['source'],j,set(map(tuple,schedule[i]))))
-              combined.update(mapping)
-              with open('epg-v7-mappings.jsonl','a') as out:
-                  for i,j in sorted(mapping.items()):
-                      out.write(json.dumps(dict(source=result['source'],playlist_id=i,playlist_names=sorted(rows[i]),guide_id=j))+'\n')
-          print(json.dumps(sorted(results,key=lambda r:r.get('combined_potential',-1),reverse=True),indent=2))
-          print('Combined distinct region-compatible name matches:',len(combined),'of',len(rows))
-          print('Combined sports name matches:',len(combined & sports))
-          previous_v4=set(["1312802","1312803","1312818","1312829","1174213","1174214","1174215","1174216","1174217","1174218","1174219","1174220","1174221","1174226","1174227","1174228","1174229","1174231","1174232","1174233","1174234","1174236","1174237","1174238","1174239","1198276","1311894","1311895","1311896","1311897","1311899","1311900","1311901","1311902","1311997","1312000","1312001","1312003","1312004","1312026","1312031","1312034","1312035","1312037","1312039","1312042","1312043","1312046","1312047","1312175","1312178","1312179","1312182","1312186","1312729","1312730","1312814","1312815","1312824","1312835","394549","394551","394555","394559","894977","894978","894979","894980","894981","858514","858520","858521","858523","858524","858531","858533","858537","858539","858546","858550","858552","858554","858574","858575","858581","858582","858583","858584","858585","858641","858645","858646","858652","858653","858658","858661","858670","858696","858697","988078","1025146","1118","1122","1126","1127","1149304","1149306","1149307","1149308","1149309","1149310","1149311","1149312","1149313","1149315","1149317","1149318","1149319","1149320","1149321","1149322","1149323","1149324","1149420","1149422","1149423","1149429","1149430","1149431","1149432","1149433","1149434","1149435","1149436","1149437","1149438","1149439","1149440","1149441","1149442","1149443","1149444","1149454","1149456","1149457","1149458","1149459","1149460","1149461","1149462","1149463","1149464","1149465","1149466","1149467","1149468","1149469","1149470","1149473","1149474","1149499","1149500","1149501","1149503","15419","15420","15423","760836","760837","760838","760839","760840","760841","760842","760843","760845","760942","760943","760944","760945","760946","760947","760948","760949","760950","760951","760952","760954","760955","760956","760957","760958","760959","760960","760961","760962","760963","760965","760966","760969","761090","893918"])
-          # Reconstruct V5 reference from the same run, excluding newly added feeds.
-          old_sources={'EPGTalk Combined','EPGTalk Sports','Open-EPG UK','EPGShare01 UK','EPGShare01 US','EPGShare01 US Sports','EPGShare01 Germany','EPG.PW Lite','EPGShare01 FR','EPGShare01 IT','EPGShare01 ES','EPGShare01 NL','EPGShare01 PL','EPGShare01 AU','EPGShare01 PT','EPGShare01 IE'}
-          baseline={i for i,cs in comparisons.items() if any(s in old_sources for s,j,p in cs)}
-          regression=dict(retained=sorted(baseline & combined),lost=sorted(baseline-combined),gained=sorted(combined-baseline))
-          print('V5 same-run reference count:',len(baseline),'historical reference: 406')
-          print('V4 fixed baseline retained:',len(previous_v4 & combined))
-          identity_review={i:[dict(source=s,guide_id=j) for s,j,p in cs] for i,cs in comparisons.items() if len({j for s,j,p in cs})>1}
-          with open('epg-v7-identity-review.json','w') as out: json.dump(identity_review,out,indent=2)
-          print('Baseline regression counts:',{k:len(v) for k,v in regression.items()})
-          with open('epg-v7-regression.json','w') as out: json.dump(regression,out,indent=2)
-          conflicts=[]; agreements=[]
-          for i, candidates in comparisons.items():
-              if len(candidates)<2: continue
-              for a in range(len(candidates)):
-                  for b in range(a+1,len(candidates)):
-                      sa,ja,pa=candidates[a]; sb,jb,pb=candidates[b]
-                      score=len(pa & pb)/max(1,min(len(pa),len(pb)))
-                      record=dict(playlist_id=i,sources=[sa,sb],guide_ids=[ja,jb],exact_schedule_overlap=score)
-                      (agreements if score>=0.5 else conflicts).append(record)
-          with open('epg-v7-schedule-review.json','w') as out:
-              json.dump(dict(agreements=agreements,conflicts=conflicts),out,indent=2)
-          print('Cross-provider schedule agreements:',len(agreements),'review pairs:',len(conflicts))
-          if all('error' in r for r in results): raise SystemExit('All sources failed')
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: epg-v7-mappings
-          path: |
-            epg-v7-mappings.jsonl
-            epg-v7-schedule-review.json
-            epg-v7-regression.json
-            epg-v7-identity-review.json
