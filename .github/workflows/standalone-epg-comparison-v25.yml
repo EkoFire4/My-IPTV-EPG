@@ -4,8 +4,10 @@ on:
   push:
     paths:
       - '.github/workflows/standalone-epg-comparison-v25.yml'
+  schedule:
+    - cron: '53 */6 * * *'
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: experimental-epg-v25
   cancel-in-progress: false
@@ -562,3 +564,27 @@ jobs:
           print('V17 coverage gate:',len(old),'retained',len(old&new),'lost',len(old-new),'gained',len(new-old))
           assert old<=new,'V17 coverage regression'
           PY
+      - name: Publish validated V25 refresh
+        run: |
+          mkdir -p /tmp/epg-v25-refresh
+          cp experimental-epg-v25.xml.gz /tmp/epg-v25-refresh/epg.xml.gz
+          cp epg-v25-sports-events.json epg-v25-competition-map.json /tmp/epg-v25-refresh/
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin experimental-epg-v25
+          git checkout -B experimental-epg-v25 FETCH_HEAD
+          python3 - <<'PY'
+          import gzip,xml.etree.ElementTree as ET
+          def ids(path):
+              with gzip.open(path,'rb') as f: return {c.get('id') for c in ET.parse(f).getroot().findall('channel')}
+          old=ids('guide/epg.xml.gz')
+          new=ids('/tmp/epg-v25-refresh/epg.xml.gz')
+          assert old<=new, 'Existing V25 coverage regression: refresh blocked'
+          print('V25 refresh retained',len(old),'gained',len(new-old))
+          PY
+          cp /tmp/epg-v25-refresh/* guide/
+          git add guide/
+          if ! git diff --cached --quiet; then
+            git commit -m 'Refresh validated V25 guide and sports metadata'
+            git push origin HEAD:experimental-epg-v25
+          fi
