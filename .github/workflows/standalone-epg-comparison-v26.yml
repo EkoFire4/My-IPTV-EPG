@@ -545,6 +545,7 @@ jobs:
           python3 - <<'PY'
           import json
           a=json.load(open('epg-v25-audit.json'))
+          print('Missing V9 channel IDs:', json.dumps(a['lost']))
           assert not a['lost'], 'V9 channel IDs missing: publication blocked'
           assert not a['duplicate_programmes'], 'Duplicate programmes: publication blocked'
           assert a['candidate_channels']>=a['baseline_channels']
