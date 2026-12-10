@@ -18,6 +18,8 @@ old_read, old_load, old_match = e.read_playlist, e.load_epg_sources, e.match_cha
 metadata, index, review = {}, defaultdict(list), []
 counts = Counter()
 compact_index = defaultdict(list)
+protected_sources = defaultdict(list)
+protected_details = {}
 
 def compact(key):
     # Preserve punctuation, numbers and schedule-bearing suffixes.
@@ -190,8 +192,10 @@ def read_playlist():
 def load_sources(*args, **kwargs):
     index.clear()
     compact_index.clear()
+    protected_sources.clear()
     entries = old_load(*args, **kwargs)
     for item in entries:
+        protected_sources[v37.source_key(item)].append(item)
         if item.get('event') or not item.get('region'): continue
         for key in item.get('keys', []):
             index[item['region'], key].append(item)
@@ -202,7 +206,23 @@ def load_sources(*args, **kwargs):
 def match(channel, indexes, mappings):
     result, method, candidates = old_match(channel, indexes, mappings)
     cid = str(channel['id'])
-    if result or cid in baseline: return result, method, candidates
+    if cid in baseline:
+        prior = baseline[cid]
+        key = (prior['source'], prior['epg_id'])
+        originals = protected_sources.get(key, [])
+        if not result or v37.source_key(result) != key:
+            protected_details[cid] = dict(
+                expected=prior, method=str(method),
+                original_entries=len(originals),
+                original_programmes=[len(x.get('programmes', [])) for x in originals],
+                original_regions=[x.get('region') for x in originals],
+                channel_region=channel.get('region'),
+                ambiguous_region=bool(channel.get('ambiguous_region')),
+                event=bool(channel.get('event')), heading=bool(channel.get('heading')),
+                identity_overlap=[bool(set(channel.get('keys', [])) & set(x.get('keys', []))) for x in originals],
+                actual=dict(source=v37.source_key(result)[0], epg_id=v37.source_key(result)[1]) if result else None)
+        return result, method, candidates
+    if result: return result, method, candidates
     r = metadata.get(cid)
     if not r or not r['identity_key'] or channel.get('heading') or channel.get('ambiguous_region'):
         return result, method, candidates
@@ -250,6 +270,7 @@ def save(root):
     report = dict(version='4.1-experimental',test_mode=True,matched_channels=len(matched),programmes=len(root.findall('programme')),gained=gained,lost=lost,changed=changed,gate_passed=ok,counts=dict(counts),matches=matched,review=review)
     (out/'v41-diagnostics.json').write_text(json.dumps(report,indent=2))
     print('V4.0:',len(matched),'gained:',len(gained),'lost:',len(lost),'changed:',len(changed),'gate:',ok)
+    (out/'v41-baseline-regressions.json').write_text(json.dumps({cid: protected_details.get(cid, {'expected': baseline[cid], 'method': 'not_observed_by_matcher'}) for cid in lost + changed}, indent=2), encoding='utf-8')
     if not ok: raise RuntimeError('Regression gate failed; production untouched')
     data = ET.tostring(root,encoding='utf-8',xml_declaration=True)
     if not e.M3U_URL or e.M3U_URL.encode() in data: raise RuntimeError('Privacy gate failed')
