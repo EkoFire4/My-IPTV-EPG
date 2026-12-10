@@ -1,0 +1,46 @@
+name: EPG V41 Experimental Test
+on:
+  workflow_dispatch:
+  push:
+    branches: [experimental-epg-v41]
+    paths: ['.github/workflows/v41-test.yml', 'epg_engine_v41.py']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: experimental-epg-v41
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify original baseline and compile
+        run: |
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          data = json.loads(Path('v37-baseline.json').read_text())
+          assert data['version'] == '3.7.1'
+          matches = data['matches']
+          assert len(matches) == 675
+          digest = hashlib.sha256(json.dumps(matches, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+          assert digest == '408fdb69b9259fbe11492826aace491b297bcaa215ce0226560145d75dcce2dd', 'Baseline checksum mismatch'
+          print('Baseline verification PASSED:', len(matches), digest)
+          PY
+          python -m py_compile epg_engine_v41.py playlist_metadata.py
+      - name: Run experimental engine
+        env:
+          M3U_URL: ${{ secrets.M3U_URL }}
+        run: python epg_engine_v41.py
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: EPG-V41-Diagnostics
+          path: |
+            reports/v41-*
+            epgs/development-v41.xml.gz
+          if-no-files-found: warn
